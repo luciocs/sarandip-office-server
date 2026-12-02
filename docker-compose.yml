@@ -1,0 +1,13 @@
+# Publishes the server on 127.0.0.1 only. Put a TLS reverse proxy in front (see docs/deploy.md):
+# the device firmware only talks to https:// servers.
+services:
+  office:
+    build: .
+    env_file: .env
+    ports:
+      - "127.0.0.1:8741:8741"
+    volumes:
+      - office-data:/data
+    restart: unless-stopped
+volumes:
+  office-data:

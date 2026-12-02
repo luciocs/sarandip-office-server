@@ -1,0 +1,9 @@
+# Real secrets must still fail the scan. Only build output is skipped.
+title = "sarandip-office-server"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Local build output (not committed)"
+paths = ['''(?:^|/)build(?:/|$)''', '''(?:^|/)dist(?:/|$)''', '''\.egg-info''']

@@ -1,0 +1,16 @@
+Sarandip office server
+Copyright (c) 2026 The Sarandip authors.
+
+This product is licensed under the GNU Affero General Public License v3.0 only (see LICENSE).
+Source files carry an SPDX-License-Identifier: AGPL-3.0-only header.
+
+The device wire protocol it implements is documented in PROTOCOL.md of the sarandip-casa-server repository
+(Apache License 2.0). The device firmware (separate package, Apache-2.0) is in sarandip-device and carries its own
+NOTICE.
+
+Runtime dependencies (not bundled in this repository): FastAPI and Starlette (MIT / BSD-3-Clause), Uvicorn
+(BSD-3-Clause), HTTPX (BSD-3-Clause). Test dependency: pytest (MIT).
+
+Names and trademarks: wake word names such as "Jarvis", and products such as OpenAI, ElevenLabs, ESP32 and Docker,
+belong to their respective owners and are used only descriptively. Sarandip is not affiliated with, sponsored or
+endorsed by them. The speech providers listed in the configuration are optional integrations.
