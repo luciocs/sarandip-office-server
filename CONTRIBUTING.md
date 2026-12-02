@@ -29,13 +29,15 @@ contribution is licensed under it, plus the CLA grant. New source files carry
 - **No personal data** in examples, tests or fixtures. Use fictional names.
 - **Privacy invariants hold.** A change that breaks one of these will not be merged:
   - audio and transcripts are never written to disk or to logs;
-  - no ambient listening: this server has no endpoint that accepts audio the user did not trigger;
+  - ambient listening is off by default and opt-in per device, with the consent acknowledgement; it is refused for
+    muted or paused devices, passes through the `Decider` hook, and is never written to disk or logs;
   - no voice identification and no emotion inference;
   - the device token is stored only as a hash; secrets are compared in constant time.
 - **Protocol compatibility.** Keep `sarandip-ws-1` compatible with the firmware in
   [`sarandip-device`](https://github.com/luciocs/sarandip-device); the pairing contract is frozen. Update
   `docs/PROTOCOL-SUPPORT.md` when coverage changes.
-- **Scope.** The per-company decision model, multi-room fleet features, admin panel, consent/audit tooling and
+- **Scope.** Ambient listening itself is in scope; changes must keep the invariants above and the device-side
+  indicator contract (see `sarandip-device`). The per-company decision model, multi-room fleet features, admin panel, consent/audit tooling and
   company-knowledge integrations belong to the commercial hosted service and are not accepted here. The
   `Decider` hook and adapter interfaces are the extension points.
 - Run `pytest`. New behaviour needs tests that use fakes and no network.

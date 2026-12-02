@@ -69,6 +69,18 @@ def pcm_duration_ms(pcm: bytes, sample_rate: int) -> int:
     return int((len(pcm) // 2) * 1000 / sample_rate)
 
 
+def peak(pcm: bytes) -> int:
+    """Largest absolute sample value (0 for digital silence)."""
+    n = len(pcm) // 2
+    if n == 0:
+        return 0
+    buf = array.array("h")
+    buf.frombytes(pcm[: n * 2])
+    if _needs_swap():
+        buf.byteswap()
+    return max(abs(min(buf)), abs(max(buf)))
+
+
 def downmix_to_mono(pcm: bytes, channels: int) -> bytes:
     if channels == 1:
         return pcm

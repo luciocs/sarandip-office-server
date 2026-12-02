@@ -56,6 +56,10 @@ class Settings:
     ack_text: str = "On it."
     agent_failed_text: str = "I could not reach the agent."
     decider: str = "passthrough"
+    decider_keywords: list[str] = field(default_factory=list)
+    # ambient listening: off unless a device is listed AND the operator confirms the consent statement
+    ambient_device_ids: list[str] = field(default_factory=list)
+    ambient_ack_consent: bool = False
     # pairing
     claim_mode: str = "off"  # off | first | open
     claim_device_ids: list[str] = field(default_factory=list)
@@ -71,6 +75,8 @@ class Settings:
             return e.get(f"SARANDIP_{name}", default)
 
         ids = [x.strip() for x in get("CLAIM_DEVICE_IDS").split(",") if x.strip()]
+        amb = [x.strip() for x in get("AMBIENT_DEVICE_IDS").split(",") if x.strip()]
+        words = [x.strip() for x in get("DECIDER_KEYWORDS").split(",") if x.strip()]
         try:
             timeout = float(get("AGENT_TIMEOUT_S", "8") or 8)
         except ValueError:
@@ -107,6 +113,9 @@ class Settings:
             ack_text=get("ACK_TEXT", d.ack_text),
             agent_failed_text=get("AGENT_FAILED_TEXT", d.agent_failed_text),
             decider=get("DECIDER", d.decider),
+            decider_keywords=words,
+            ambient_device_ids=amb,
+            ambient_ack_consent=get("AMBIENT_ACK_CONSENT").strip().lower() in {"1", "true", "yes", "on"},
             claim_mode=get("CLAIM_MODE", d.claim_mode).lower(),
             claim_device_ids=ids,
             pair_rate_max=_int(get("PAIR_RATE_MAX"), d.pair_rate_max),
@@ -115,7 +124,15 @@ class Settings:
         )
 
     def validate(self) -> None:
-        """Refuse to boot in prod with missing or weak secrets or fake providers."""
+        """Refuse unsafe ambient settings anywhere, and weak secrets or fake providers in prod."""
+        if self.ambient_device_ids:
+            if "*" in self.ambient_device_ids:
+                raise RuntimeError("SARANDIP_AMBIENT_DEVICE_IDS must name devices one by one; \"*\" is not accepted")
+            if not self.ambient_ack_consent:
+                raise RuntimeError(
+                    "Ambient listening is configured but SARANDIP_AMBIENT_ACK_CONSENT is not true. "
+                    "Read the consent section of the README, inform everyone in the room, then set it."
+                )
         if self.env != "prod":
             return
         bad: list[str] = []

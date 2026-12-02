@@ -22,7 +22,7 @@ from sarandip_office.security import (
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
   device_id TEXT PRIMARY KEY, token_sha256 TEXT NOT NULL, fw_version TEXT, paired_by TEXT NOT NULL,
-  revoked INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+  revoked INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pairing_codes (
   code_sha256 TEXT PRIMARY KEY, device_id TEXT, expires_at INTEGER, used_at INTEGER, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS claims (
@@ -62,12 +62,16 @@ class Store:
         """Create or replace the device. The previous token stops working."""
         token = new_token()
         self._q(
-            "INSERT INTO devices(device_id, token_sha256, fw_version, paired_by, revoked, created_at) "
-            "VALUES(?,?,?,?,0,?) ON CONFLICT(device_id) DO UPDATE SET token_sha256=excluded.token_sha256, "
+            "INSERT INTO devices(device_id, token_sha256, fw_version, paired_by, revoked, paused, created_at) "
+            "VALUES(?,?,?,?,0,0,?) ON CONFLICT(device_id) DO UPDATE SET token_sha256=excluded.token_sha256, "
             "fw_version=excluded.fw_version, paired_by=excluded.paired_by, revoked=0",
             (device_id, sha256_hex(token), (fw_version or "")[:40], paired_by, int(time.time())),
         )
         return token
+
+    def set_paused(self, device_id: str, paused: bool) -> bool:
+        """Pause or resume ambient listening for one device (an admin 'room pause')."""
+        return self._q("UPDATE devices SET paused=? WHERE device_id=? AND revoked=0", (1 if paused else 0, device_id)).rowcount > 0
 
     def revoke(self, device_id: str) -> bool:
         return self._q("UPDATE devices SET revoked=1 WHERE device_id=? AND revoked=0", (device_id,)).rowcount > 0

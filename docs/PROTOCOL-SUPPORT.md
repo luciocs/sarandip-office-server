@@ -11,7 +11,7 @@ This server implements the device-facing protocol **`sarandip-ws-1`** used by th
 | 2.2 | `POST /v1/devices/pair`, including on-device claim codes | yes. Claim mode is **off** by default here (`SARANDIP_CLAIM_MODE=first\|open`, `SARANDIP_CLAIM_DEVICE_IDS`) |
 | 2 | `POST /v1/admin/devices/revoke`, `GET/DELETE /v1/admin/claims` | yes |
 | 3 | `X-Device-Token`, `X-Device-Id`, `Authorization: Bearer` | yes (constant-time, hashes only) |
-| 4 | `GET /bloco/config` | yes. `ambient_listen` is always `off` |
+| 4 | `GET /bloco/config` | yes. `ambient_listen` is `off` unless the operator opted that device in (see below) |
 | 5 | `POST /bloco/wake-log` | accepted, nothing stored |
 | 6 | `POST /bloco/turn` | yes: multipart `wake` + `audio`, or a single `audio/wav` body for button turns; 1 MiB and 15 s limits; `200` streamed WAV, `204`, `400/401/413/415/502` |
 | 7 | `GET /v1/devices/stream` WebSocket | yes: `hello`/`hello_ack`, `heartbeat`, `mute`/`unmute`, `ping`/`pong`, `tts_start` + binary PCM + `tts_end`, `tts_played`, `tts_dropped`, close codes `4000`, `4400`, `4403`, and `401` before upgrade |
@@ -28,5 +28,23 @@ in the turn path. A turn is `STT -> decision hook -> your agent`. If your agent 
 the device speaks that answer immediately; otherwise the device speaks `SARANDIP_ACK_TEXT` and your agent answers
 later through `reply_url`.
 
-Ambient (always-on) listening is not part of this protocol: the open firmware keeps it off, and this server has no
-endpoint that accepts it.
+## Ambient listening (additive)
+
+`POST /bloco/ambient` is the ambient uplink the firmware already speaks (its code is in `sarandip-device`, behind the
+`sarandip-s3-ambient` build). It is **opt-in per device**: the server lists the device in `SARANDIP_AMBIENT_DEVICE_IDS`
+and `SARANDIP_AMBIENT_ACK_CONSENT=true`; otherwise it answers `403 ambient_disabled` and `/bloco/config` says
+`ambient_listen: "off"`. For an opted-in device the config says `ambient_listen: "on"`, `ambient_enabled: 1`,
+`max_utterance_ms: 8000`, `max_bytes: 2000000`.
+
+- Request: one WAV (PCM16 mono 16 kHz, at most 8 s and 2 MB), `X-Device-Token` required.
+- Response `200`: `{"ok": true, "decision": "...", "reason_code": "..."}`. Decisions: `forwarded`, `dropped_decider`,
+  `discarded_empty`, `discarded_silence`, `forward_failed`, and `dropped_muted` / `dropped_paused`, which make the
+  device stop capturing and show the pause ring. The response never carries text. `401`, `403`, `400`, `413`, `502` as
+  for turns.
+- Mute: segments from a device that reported `mute` over the WebSocket are refused before transcription. Pause:
+  `POST /v1/admin/devices/pause` (admin) sets `paused`, pushes `led_state: muted` over the WebSocket (and `idle_off` on
+  resume), and answers `error: paused_by_admin` if the device sends `unmute`.
+- The device's pause probe (100 ms of digital silence) gets `discarded_silence` once the pause is lifted.
+- `GET /v1/devices/status` also reports `ambient` and `paused`.
+
+Not implemented: the asynchronous `202 queued` variant of the ambient contract (the answer is always synchronous).

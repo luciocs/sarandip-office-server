@@ -15,6 +15,9 @@ Every accepted turn becomes an `AgentTurn` (see `src/sarandip_office/adapters.py
 }
 ```
 
+`source` is `device` for questions and `ambient` for ambient segments. Ambient turns have no `reply_url`
+(`reply_auth: "none"`): nothing can be spoken back, and a `reply` in your response is ignored.
+
 Use the clock fields for "today" and "now" instead of converting UTC yourself. The text is the only thing about the
 speaker that is sent: no audio, no voice identification.
 
@@ -63,6 +66,38 @@ Set `SARANDIP_AGENT_ADAPTER=my_agent:MyAgent` and make sure the module is import
 
 ## The decision hook
 
-`SARANDIP_DECIDER=passthrough` (default) forwards every transcript. A custom decider implements
-`decide(utterance) -> Decision(forward, reason)`; a dropped utterance gets a `204` and is not stored. This is where
-Sarandip's hosted per-company decision model plugs in; the open server does not include that model.
+Every transcript goes through a `Decider` before your agent sees it. `Utterance.source` tells you which path it came
+from: `"turn"` (a question after the wake word, the button or a touch) or `"ambient"` (opt-in ambient listening, see
+the README).
+
+Built in:
+
+- `SARANDIP_DECIDER=passthrough` (default) forwards everything. For ambient listening that means **everything the room
+  says**, after transcription.
+- `SARANDIP_DECIDER=keywords` with `SARANDIP_DECIDER_KEYWORDS=printer,ticket` forwards ambient segments only if they
+  contain a keyword (case-insensitive); questions always pass. It is a rule example, not a relevance model.
+
+Your own:
+
+```python
+# my_filter.py
+from sarandip_office.decide import Decider, Decision, Utterance
+
+class MyFilter(Decider):
+    def __init__(self, settings):                  # or no arguments
+        self.settings = settings
+
+    def decide(self, utterance: Utterance) -> Decision:
+        if utterance.source == "turn":
+            return Decision(True, "question")
+        keep = looks_like_company_business(utterance.text)   # your code; blocking is fine (worker thread)
+        return Decision(keep, "business" if keep else "off_topic")
+```
+
+Set `SARANDIP_DECIDER=my_filter:MyFilter` (the module must be importable). The `reason` must be a short code
+(`[a-z0-9_]`, up to 32 characters): it is sent back to the device, never the text, and anything else is replaced by
+`decider`. A dropped utterance gets `204` (turn) or `dropped_decider` (ambient) and goes nowhere. Do not log or store
+the text unless you have decided how to handle that data.
+
+This is where Sarandip's hosted per-company decision model plugs in. That model, its prompts and its evaluation data are
+not part of this repository; a hosted Sarandip filter exists for teams that want one instead of writing their own.

@@ -23,10 +23,11 @@ from sarandip_office.audio import (
     parse_multipart,
     parse_wav,
     pcm_duration_ms,
+    peak,
     resample_linear,
     streaming_wav_header,
 )
-from sarandip_office.decide import Decider, Utterance, load_decider
+from sarandip_office.decide import Decider, Utterance, load_decider, safe_reason
 from sarandip_office.hub import DeviceConn, Hub
 from sarandip_office.providers import ProviderError, STTProvider, TTSProvider, build_stt, build_tts
 from sarandip_office.security import (
@@ -43,6 +44,8 @@ log = logging.getLogger("sarandip_office")
 
 MAX_TURN_BODY = 1 << 20  # 1 MiB
 MAX_QUESTION_MS = 15_000
+MAX_AMBIENT_MS = 8_000          # device contract: an ambient segment is at most 8 s
+MAX_AMBIENT_BYTES = 2_000_000
 
 
 def _err(http_status: int, code: str, **extra) -> JSONResponse:
@@ -82,7 +85,7 @@ def create_app(
     stt = stt or build_stt(s)
     tts = tts or build_tts(s)
     adapter = adapter or build_adapter(s)
-    decider = decider or load_decider(s.decider)
+    decider = decider or load_decider(s.decider, s)
     store = store or Store(s.database_path)
     hub = Hub()
     limiter = RateLimiter(s.pair_rate_max, s.pair_rate_window_s)
@@ -285,6 +288,10 @@ def create_app(
         return {"forgotten": True}
 
     # ---- device HTTP ---------------------------------------------------------------------------
+    def ambient_on(device_id: str) -> bool:
+        """Ambient listening is opt-in per device: listed explicitly AND the consent statement is confirmed."""
+        return s.ambient_ack_consent and device_id in s.ambient_device_ids
+
     @app.get("/bloco/config")
     def config(request: Request):
         dev = auth_device(request.headers)
@@ -292,18 +299,23 @@ def create_app(
             return _err(401, "device token rejected")
         base = base_url(request)
         ws = base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
-        return {
+        amb = ambient_on(dev["device_id"])
+        out = {
             "backend": "sarandip", "wake_word": s.wake_word, "wake_display": s.wake_display,
             "sample_rate": 16000, "channels": 1, "bits": 16,
             "turn_url": f"{base}/bloco/turn", "wake_log_url": f"{base}/bloco/wake-log",
             "ws_url": f"{ws}/v1/devices/stream",
             "token_header": "X-Device-Token", "device_id_header": "X-Device-Id", "auth_required": True,
             "ws_enabled": 1, "ws_mute_events": 1, "ws_wake": 0, "turn_uplink": "http",
-            "ambient_listen": "off", "ambient_enabled": 0, "follow_up_enabled": False, "barge_in": "off",
+            "ambient_listen": "on" if amb else "off", "ambient_enabled": 1 if amb else 0,
+            "follow_up_enabled": False, "barge_in": "off",
             "late_reply": "ws", "reply_audio": {"format": "pcm_s16le", "sample_rate": 16000, "frame_bytes": 8192},
             "protocol": "sarandip-ws-1", "tz": str(zone),
             "ota_auto": "on", "ota_url": f"{base}/bloco/ota",
         }
+        if amb:  # limits of the ambient contract; the device keeps its own LED indicator on while this is "on"
+            out.update({"max_utterance_ms": MAX_AMBIENT_MS, "max_bytes": MAX_AMBIENT_BYTES, "ambient_auth_required": True})
+        return out
 
     @app.post("/bloco/wake-log", status_code=204)
     async def wake_log(request: Request):
@@ -395,6 +407,86 @@ def create_app(
         except ProviderError:
             return _err(502, "tts_failed")
 
+    # ---- ambient listening (opt-in per device) -------------------------------------------------
+    def ambient_reply(decision: str, reason: str = "") -> dict:
+        # Coarse codes only. The response never carries text from the segment.
+        return {"ok": True, "decision": decision, "reason_code": reason or decision}
+
+    @app.post("/bloco/ambient")
+    async def ambient(request: Request):
+        """One speech segment (WAV, 16 kHz mono, <= 8 s) captured on the device while it shows its listening
+        indicator. Refused unless the operator opted this device in; never stored."""
+        dev = auth_device(request.headers)
+        if dev is None:
+            return _err(401, "device token rejected")
+        if not ambient_on(dev["device_id"]):
+            return _err(403, "ambient_disabled")
+        if dev["paused"]:
+            return ambient_reply("dropped_paused", "paused")
+        conn = hub.get(dev["device_id"])
+        if conn is not None and conn.muted:
+            return ambient_reply("dropped_muted", "muted")
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > MAX_AMBIENT_BYTES:
+            return _err(413, "too_large")
+        body = await request.body()
+        if len(body) > MAX_AMBIENT_BYTES:
+            return _err(413, "too_large")
+        try:
+            rate, _ch, pcm = parse_wav(body)
+        except AudioError as exc:
+            return _err(400, "bad_audio", detail=str(exc))
+        if rate != 16000:
+            return _err(400, "bad_audio", detail="wav must be 16 kHz mono PCM16")
+        if pcm_duration_ms(pcm, 16000) > MAX_AMBIENT_MS + 250:
+            return _err(413, "too_long")
+        return await run_in_threadpool(handle_ambient, request, dev, pcm)
+
+    def handle_ambient(request: Request, dev: dict, pcm: bytes):
+        if peak(pcm) < 16:  # digital silence (the device's pause probe): nothing to transcribe
+            return ambient_reply("discarded_silence")
+        try:
+            heard = stt.transcribe(pcm, 16000, s.language)
+        except ProviderError:
+            return _err(502, "stt_failed")
+        text = heard.text.strip()
+        if len(text) < 2:
+            return ambient_reply("discarded_empty")
+        segment_id = "a_" + secrets.token_hex(8)
+        decision = decider.decide(Utterance(text, dev["device_id"], s.language, segment_id, "ambient"))
+        if not decision.forward:
+            return ambient_reply("dropped_decider", safe_reason(decision.reason))
+        agent_turn = AgentTurn(
+            text=text, turn_id=segment_id, device_id=dev["device_id"], language=s.language, source="ambient",
+            reply_url="", reply_auth="none", **clock_fields(),
+        )
+        try:
+            result = adapter.send(agent_turn)  # a reply, if any, is ignored: ambient has no audio back
+        except Exception:
+            log.exception("agent adapter failed")
+            result = None
+        if result is None or not result.accepted:
+            return ambient_reply("forward_failed")
+        return ambient_reply("forwarded", safe_reason(decision.reason))
+
+    @app.post("/v1/admin/devices/pause")
+    async def pause(request: Request):
+        """Pause or resume ambient capture for one device (a room pause). Connected devices are told at once."""
+        if not is_admin(request.headers):
+            return _err(401, "unauthorized")
+        try:
+            body = json.loads(await request.body() or b"{}")
+        except ValueError:
+            return _err(400, "bad_json")
+        did = body.get("device_id") if isinstance(body, dict) else None
+        flag = body.get("paused", True) if isinstance(body, dict) else True
+        if not isinstance(did, str) or not isinstance(flag, bool) or not store.set_paused(did, flag):
+            return _err(404, "unknown_device")
+        conn = hub.get(did)
+        if conn is not None and conn.hello:
+            await conn.ws.send_text(json.dumps({"v": 1, "type": "led_state", "state": "muted" if flag else "idle_off"}))
+        return {"paused": flag}
+
     # ---- agent -> device -----------------------------------------------------------------------
     @app.post("/bloco/reply")
     async def reply(request: Request):
@@ -447,7 +539,8 @@ def create_app(
         conn = hub.get(dev["device_id"])
         return {"device_id": dev["device_id"], "online": bool(conn and conn.hello), "muted": bool(conn and conn.muted),
                 "fw": (conn.fw if conn and conn.fw else dev.get("fw_version") or ""),
-                "pending": store.pending_turns(dev["device_id"])}
+                "pending": store.pending_turns(dev["device_id"]),
+                "ambient": ambient_on(dev["device_id"]), "paused": bool(dev.get("paused"))}
 
     # ---- WebSocket -----------------------------------------------------------------------------
     @app.websocket("/v1/devices/stream")
@@ -495,6 +588,9 @@ def create_app(
                         "v": 1, "type": "hello_ack", "session_id": secrets.token_hex(8),
                         "server": f"sarandip-office/{__version__}", "protocol": "sarandip-ws-1",
                         "reply_audio": "pcm_s16le_16000", "tz": str(zone)}))
+                    row = store.device(conn.device_id)
+                    if row and row["paused"]:  # an admin paused this device: show the pause on the ring
+                        await ws.send_text(json.dumps({"v": 1, "type": "led_state", "state": "muted"}))
                     continue
                 if kind == "heartbeat":
                     if "muted" in frame:
@@ -503,6 +599,9 @@ def create_app(
                     conn.muted = True
                 elif kind == "unmute":
                     conn.muted = False
+                    row = store.device(conn.device_id)
+                    if row and row["paused"]:
+                        await ws.send_text(json.dumps({"v": 1, "type": "error", "code": "paused_by_admin"}))
                 elif kind == "ping":
                     await ws.send_text(json.dumps({"v": 1, "type": "pong"}))
                 elif kind == "tts_played":

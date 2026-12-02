@@ -37,6 +37,8 @@ The turn response is a streamed WAV with unknown length; do not buffer responses
 - Real STT and TTS providers; a real agent adapter. The server refuses to start otherwise.
 - The `data` volume holds only token hashes, pairing code hashes and turn ids. Back it up if you do not want to re-pair
   devices; there is nothing else to restore.
+- Ambient listening: `POST /v1/admin/devices/pause {"device_id": "...", "paused": true}` stops it at once; remove the
+  device from `SARANDIP_AMBIENT_DEVICE_IDS` and restart to opt it out for good.
 - Revoke a lost or resold device: `POST /v1/admin/devices/revoke {"device_id": "..."}` with the admin token.
 - Access logs of the server contain request paths. The `reply_url` query token is turn-scoped and expires after
   `SARANDIP_REPLY_TTL_S`, but keep proxy logs private.
